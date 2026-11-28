@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="data:,">
+  <title>法棍</title>
+  <style>
+    * { box-sizing: border-box }
+    html, body { margin: 0; height: 100%; background: black; overflow: hidden; color: #efdcc2; font: 16px/1.6 system-ui, sans-serif }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none }
+    #status { position: absolute; inset: 40% 12% auto; text-align: center; pointer-events: none }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  </style>
+</head>
+<body>
+  <canvas tabindex="0" aria-label="可交互的三维法棍" aria-describedby="help"></canvas>
+  <p id="help" class="sr">左键或中键拖动环绕面包，按住 Shift 拖动平移。滚轮或双指缩放，点击轻晃，双击查看横切面。方向键旋转，加减号缩放，C 切换横切面，B 逐步观察醒发和烘烤，Home 复位。</p>
+  <p id="status" role="status"></p>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

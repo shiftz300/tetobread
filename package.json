@@ -1,0 +1,6 @@
+{
+  "name": "tetobread",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "bun --hot server.js", "start": "bun server.js" }
+}
