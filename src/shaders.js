@@ -77,6 +77,8 @@ layout(location=0) out vec4 color;
 uniform sampler2D crustAtlas,detailAtlas;
 uniform bool useAtlas;
 const vec2 atlasOrigin=vec2(-136.,-192.), atlasSpan=vec2(320.,416.);
+#endif
+#if defined(BACKGROUND_LOAVES) || defined(PREVIEW_GRAIN)
 uniform sampler2D grainField;
 float fbm(vec2 p){return texture(grainField,p/32.).r;}
 float noise(vec2 p){return texture(grainField,p/32.).g;}
@@ -92,14 +94,28 @@ struct Surface {
 Surface sampleSurface(vec2 uv, float tear, float ear){
   #ifdef BACKGROUND_LOAVES
   uv+=vec2(batchFinish.x,batchFinish.x*.57);
-  #ifndef BAKE_CRUST
+  #endif
+  #ifdef SMALL_LOAVES
+  // At flock distances the scanned flecks supply the grain in a single chart.
+  // Keep the scored banks lighter and the dark lip attached to the actual mesh.
+  vec2 tile=uv/34.;
+  vec3 scan=texture(crustPhoto,tile).rgb;
+  float warmth=texture(crustPhoto,uv/107.,2.).g;
+  vec3 crust=scan*mix(vec3(1.04,.97,.87),vec3(.81,.68,.55),warmth);
+  crust=mix(crust,vec3(.566,.303,.125),.20*ear);
+  vec3 lip=vec3(.90,.74,.52)+.35*(scan-.65);
+  vec3 albedo=mix(crust,lip,tear);
+  if(detail.y<0.) albedo=lip*(.78+.22*exp(detail.y));
+  vec2 slope=(texture(crustNormal,tile).rg*2.-1.)*vec2(1.,-1.)*(1.-2.*mod(floor(tile),2.));
+  return Surface(albedo*(1.+vec3(.07,.15,.21)*batchFinish.y),0.,slope,.18);
+  #else
+  #if defined(BACKGROUND_LOAVES) && !defined(BAKE_CRUST)
   if(useAtlas && tear==0. && ear==0. && detail.y>=0.){
     vec2 coord=(uv-atlasOrigin)/atlasSpan;
     vec4 crust=texture(crustAtlas,coord), micro=texture(detailAtlas,coord);
     vec3 tint=vec3(1.)+vec3(.07,.15,.21)*batchFinish.y;
     return Surface(crust.rgb*tint,micro.b/32.,micro.rg*2.-1.,micro.a);
   }
-  #endif
   #endif
   float cloud=fbm(uv*vec2(.042,.026));
   float grain=fbm(uv*1.65);
@@ -173,6 +189,7 @@ Surface sampleSurface(vec2 uv, float tear, float ear){
     relief=mix(.045*grain,relief,rim);
   }
   return Surface(albedo,relief,slope,powder);
+  #endif
 }
 
 Surface blendSurface(Surface a, Surface b, float t){

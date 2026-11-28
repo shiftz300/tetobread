@@ -1,20 +1,63 @@
+import {pickSurface} from "./pick.js";
 import { gpuBudget } from "./frame-budget.js";
 import { buildLoaf, cutY, loaf } from "./model.js";
 import {matrix} from "./motion.js";
 import { buildCrumb } from "./crumb.js";
 import { finished, stages } from "./bake.js";
-import { program, prepareLoafMaterial, uploadMesh } from "./gl.js";
+import { program, prepareLoafMaterial, bindLoafMaterial, bakeGrainField, touchRenderer, uploadMesh } from "./gl.js";
 import { vertex, fragment, fullscreen, haloVertex, halo, microscope } from "./shaders.js";
 
-export async function createRenderer(canvas) {
-  const gl=canvas.getContext("webgl2",{alpha:true,antialias:true,powerPreference:"low-power"});
+const skinDetail=[{rings:236,sides:76},{rings:400,sides:132},{}];
+
+export async function createRenderer(canvas,invalidate) {
+  const touch=touchRenderer();
+  const gl=canvas.getContext("webgl2",{alpha:true,antialias:!touch || devicePixelRatio<2,powerPreference:"low-power"});
   if(!gl) throw Error("这个浏览器无法启用 WebGL 2。请检查浏览器图形加速设置。");
-  const body=program(gl,vertex,fragment), glow=program(gl,haloVertex,halo), micro=program(gl,fullscreen,microscope);
-  await prepareLoafMaterial(gl,body);
+  const preview=program(gl,vertex,touch ? fragment.replace("#version 300 es","#version 300 es\n#define PREVIEW_GRAIN") : fragment);
+  const glow=program(gl,haloVertex,halo);
+  let inspection=touch ? null : preview, micro;
+  await prepareLoafMaterial(gl,preview);
+  if(touch){
+    bakeGrainField(gl);
+    gl.useProgram(preview.p);gl.uniform1i(preview.u.grainField,4);
+    gl.activeTexture(gl.TEXTURE0);
+  }
   const budget=gpuBudget(gl);
   const maxDimension=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
   let stageIndex,skin,crumb;
   const skins=[];
+  // Keep pinch, rotation and the background running while the detailed pore
+  // walls are generated. Transfer the typed arrays without copying them.
+  const pending=new Set();
+  let worker, workerFailed=false;
+  function stopWorker(){
+    worker?.terminate();worker=null;pending.clear();
+  }
+  canvas.addEventListener("webglcontextlost",stopWorker,{once:true});
+  function requestMesh(kind,level){
+    if(!touch || workerFailed) return false;
+    const key=kind==="crumb" ? kind : stageIndex+"/"+level;
+    if(pending.has(key)) return true;
+    try{
+      if(!worker){
+        worker=new Worker(new URL("./mesh-worker.js",import.meta.url),{type:"module"});
+        worker.onmessage=({data})=>{
+          pending.delete(data.key);
+          if(gl.isContextLost()) return;
+          if(data.kind==="crumb") crumb=uploadMesh(gl,data.mesh);
+          else if(data.stage===stageIndex) skins[data.level]=uploadMesh(gl,data.mesh);
+          invalidate();
+        };
+        worker.onerror=()=>{
+          workerFailed=true;stopWorker();invalidate();
+        };
+      }
+      worker.postMessage({key,kind,level,stage:stageIndex,detail:skinDetail[level]});
+      pending.add(key);return true;
+    }catch{
+      workerFailed=true;stopWorker();return false;
+    }
+  }
   const target=gl.createFramebuffer(), tex=gl.createTexture(), depth=gl.createRenderbuffer();
   gl.bindTexture(gl.TEXTURE_2D,tex);
   for(const param of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D,param,gl.LINEAR);
@@ -32,7 +75,7 @@ export async function createRenderer(canvas) {
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw Error("无法创建放大视图。");
   }
-  function render(view,state,frameHeight,staticFrame=false) {
+  function render(view,state,frameHeight,staticFrame=false,interacting=false) {
     const dpr=Math.min((window.devicePixelRatio||1)*budget.begin(performance.now(),staticFrame),maxDimension/Math.max(1,canvas.clientWidth,canvas.clientHeight));
     const w=Math.max(1,Math.round(canvas.clientWidth*dpr)), h=Math.max(1,Math.round(canvas.clientHeight*dpr));
     if(state.stage!==stageIndex){
@@ -44,10 +87,22 @@ export async function createRenderer(canvas) {
     }
     // Use the full pore mesh when its extra samples resolve on screen.
     const lengthPixels=h*loaf.length*2**Math.min(view.zoom,5)/frameHeight;
-    const level=state.sliced || lengthPixels>1200 ? 1 : 0;
-    if(!skins[level]) skins[level]=uploadMesh(gl,buildLoaf(stageIndex,level ? {} : {rings:400,sides:132}));
-    skin=skins[level];
-    if(state.sliced && !crumb) crumb=uploadMesh(gl,buildCrumb());
+    const overview=touch && !state.sliced && view.zoom<=.6;
+    const level=overview ? 0 : state.sliced || lengthPixels>1200 ? 2 : 1;
+    if(!skins[level] && (level===0 || !requestMesh("skin",level))){
+      skins[level]=uploadMesh(gl,buildLoaf(stageIndex,skinDetail[level]));
+    }
+    if(!skins[level] && !skins[0]) skins[0]=uploadMesh(gl,buildLoaf(stageIndex,skinDetail[0]));
+    skin=skins[level] || skins[0];
+    if(state.sliced && !crumb && !requestMesh("crumb",0)) crumb=uploadMesh(gl,buildCrumb());
+    const usePreview=overview || (touch && interacting && !state.sliced && view.zoom<=5);
+    if(!usePreview && !inspection){
+      inspection=program(gl,vertex,fragment);
+      bindLoafMaterial(gl,inspection);
+    }
+    const body=usePreview ? preview : inspection;
+    // Until the cap arrives, keep the intact loaf visible at the chosen angle.
+    const sliced=state.sliced && !!crumb;
     if(canvas.width!==w || canvas.height!==h){ canvas.width=w; canvas.height=h; }
     const R=matrix(state.rotation);
     const baseZoom=Math.min(view.zoom,5), height=frameHeight*2**-baseZoom;
@@ -55,8 +110,16 @@ export async function createRenderer(canvas) {
     center[0]-=state.dx; center[1]-=state.dy;
     const projection=[2*h/(w*height),2/height];
     const deep=view.zoom>5;
-    if(deep) allocate(w,h);
-    else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    const sampleScale=2**(5-view.zoom);
+    if(deep){
+      allocate(w,h);
+      // Only this central rectangle is sampled by the microscope. Include a
+      // texel border for bilinear filtering and neighbouring gradient samples.
+      const x=Math.max(0,Math.floor(w*(1-sampleScale)/2)-2);
+      const y=Math.max(0,Math.floor(h*(1-sampleScale)/2)-2);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(x,y,w-2*x,h-2*y);
+    }else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0,0,w,h);
     gl.clearColor(0,0,0,0);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
@@ -69,31 +132,34 @@ export async function createRenderer(canvas) {
       gl.uniform2fv(glow.u.projection,projection);
       const length=Math.hypot(R[3],R[4])||1;
       gl.uniform2f(glow.u.axis,R[3]/length,R[4]/length);
-      gl.uniform1f(glow.u.span,(state.sliced?0:131)*length);
+      gl.uniform1f(glow.u.span,(sliced?0:131)*length);
       gl.uniform1f(glow.u.radius,21);
       gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     }
-    if(!state.sliced) gl.enable(gl.CULL_FACE);
+    if(!sliced) gl.enable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST); gl.useProgram(body.p); gl.bindVertexArray(skin.vao);
     gl.uniformMatrix3fv(body.u.rotation,false,R);
     gl.uniform2fv(body.u.projection,projection); gl.uniform2fv(body.u.center,center);
     gl.uniform1f(body.u.cutY,cutY); gl.uniform1f(body.u.crustMM,loaf.crust);
-    gl.uniform1f(body.u.browned,stages[stageIndex].brown); gl.uniform1i(body.u.sliced,+state.sliced);
+    gl.uniform1f(body.u.browned,stages[stageIndex].brown); gl.uniform1i(body.u.sliced,+sliced);
     gl.uniform1i(body.u.showFace,+(stageIndex===finished));
     gl.uniform1i(body.u.cap,0);
     gl.drawElements(gl.TRIANGLES,skin.count,skin.indexType,0);
     gl.disable(gl.CULL_FACE);
-    if(state.sliced){
+    if(sliced){
       gl.uniform1i(body.u.cap,1);
       gl.bindVertexArray(crumb.vao);
       gl.drawElements(gl.TRIANGLES,crumb.count,crumb.indexType,0);
     }
-    if(!deep){budget.end();return;}
+    if(!deep){gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH]);budget.end();return;}
+    gl.disable(gl.SCISSOR_TEST);
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH_ATTACHMENT]);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+    micro??=program(gl,fullscreen,microscope);
     gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(null); gl.useProgram(micro.p);
     gl.bindTexture(gl.TEXTURE_2D,tex); gl.uniform1i(micro.u.base,0);
     gl.uniform2f(micro.u.viewport,w,h); gl.uniform2f(micro.u.sampleCenter,.5,.5);
-    gl.uniform1f(micro.u.sampleScale,2**(5-view.zoom));
+    gl.uniform1f(micro.u.sampleScale,sampleScale);
     gl.uniform1f(micro.u.strength,Math.min(1,(view.zoom-5)/2)*.40);
     const bands=[];
     const lowest=2*Math.floor((view.zoom-Math.log2(frameHeight))/2);
@@ -111,34 +177,10 @@ export async function createRenderer(canvas) {
   // so orbiting a close-up holds even a point on the floor of a pore.
   render.pick=(x,y,state)=>{
     const m=matrix(state.rotation);
-    let bestZ=-Infinity, point=null;
-    for(const entry of state.sliced ? [skin,crumb] : [skin]){
-      if(!entry) continue;
-      const {vertices:v,indices}=entry.mesh;
-      const projected=new Float32Array(v.length/9*2);
-      for(let k=0,j=0;k<v.length;k+=9,j+=2){
-        projected[j]=m[0]*v[k]+m[3]*v[k+1]+m[6]*v[k+2]-x;
-        projected[j+1]=m[1]*v[k]+m[4]*v[k+1]+m[7]*v[k+2]-y;
-      }
-      for(let i=0;i<indices.length;i+=3){
-        const a=indices[i],b=indices[i+1],c=indices[i+2];
-        const ax=projected[2*a],bx=projected[2*b],cx=projected[2*c];
-        if(Math.min(ax,bx,cx)>0 || Math.max(ax,bx,cx)<0) continue;
-        const ay=projected[2*a+1],by=projected[2*b+1],cy=projected[2*c+1];
-        if(Math.min(ay,by,cy)>0 || Math.max(ay,by,cy)<0) continue;
-        const det=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
-        if(Math.abs(det)<1e-12) continue;
-        const u=(cx*ay-ax*cy)/det,w=(ax*by-bx*ay)/det,t=1-u-w;
-        if(Math.min(t,u,w)<0) continue;
-        const j=a*9,k=b*9,l=c*9;
-        const py=t*v[j+1]+u*v[k+1]+w*v[l+1];
-        if(state.sliced && entry===skin && py>cutY) continue;
-        const px=t*v[j]+u*v[k]+w*v[l],pz=t*v[j+2]+u*v[k+2]+w*v[l+2];
-        const z=m[2]*px+m[5]*py+m[8]*pz;
-        if(z>bestZ){bestZ=z;point=[px,py,pz];}
-      }
-    }
-    return point;
+    const sliced=state.sliced && !!crumb;
+    const shell=skin && pickSurface(skin.mesh,m,x,y,sliced ? cutY : Infinity);
+    const cap=sliced && pickSurface(crumb.mesh,m,x,y);
+    return cap && (!shell || cap.z>shell.z) ? cap.point : shell?.point ?? null;
   };
   return render;
 }

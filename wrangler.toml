@@ -2,7 +2,7 @@ name = "tetobread"
 compatibility_date = "2026-10-23"
 
 [build]
-command = "bun build ./src/main.js --outdir .wrangler/site/src --minify && cp index.html .wrangler/site/ && mkdir -p .wrangler/site/assets && cp assets/crust-*.jpg assets/teto-face.png .wrangler/site/assets/"
+command = "bun build ./src/main.js ./src/mesh-worker.js --outdir .wrangler/site/src --minify && cp index.html .wrangler/site/ && mkdir -p .wrangler/site/assets && cp assets/crust-*.jpg assets/teto-face.png .wrangler/site/assets/"
 
 [assets]
 directory = ".wrangler/site"

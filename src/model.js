@@ -88,20 +88,23 @@ export function buildLoaf(stageIndex=finished,{rings=850,sides=240,pores=true}={
   const stage=stages[stageIndex], stride=9, columns=sides+1;
   const vertices=new Float32Array((rings+1)*columns*stride);
   const indices=new Uint32Array(rings*sides*6);
+  const angles=Array.from({length:columns},(_,i)=>{
+    const theta=(i/sides-.5)*tau;
+    return theta-.71*Math.sin(theta);
+  });
   let index=0;
   for(let j=0;j<=rings;j++){
     const t=2*j/rings-1;
     const y=halfLength*(17*t-t**17)/16, row=sectionAt(y,stage);
     for(let i=0;i<=sides;i++){
-      const theta=(i/sides-.5)*tau;
       // Concentrate samples on the scored crown and rounded ends.
-      const a=theta-.71*Math.sin(theta), p=point(y,a,row), k=j*columns+i;
+      const p=point(y,angles[i],row), k=j*columns+i;
       const off=k*stride;
-      vertices.set(p.slice(0,3),off);
-      vertices.set(p.slice(3),off+6);
+      vertices[off]=p[0]; vertices[off+1]=p[1]; vertices[off+2]=p[2];
+      vertices[off+6]=p[3]; vertices[off+7]=p[4]; vertices[off+8]=p[5];
       if(i<sides && j<rings){
-        indices.set([k,k+1,k+columns,k+1,k+columns+1,k+columns],index);
-        index+=6;
+        indices[index++]=k; indices[index++]=k+1; indices[index++]=k+columns;
+        indices[index++]=k+1; indices[index++]=k+columns+1; indices[index++]=k+columns;
       }
     }
   }
@@ -114,7 +117,7 @@ export function buildLoaf(stageIndex=finished,{rings=850,sides=240,pores=true}={
     const dy=vertices[upper+1]-vertices[lower+1];
     const nx=-dz*dy, ny=dz*(vertices[upper]-vertices[lower])-dx*(vertices[upper+2]-vertices[lower+2]), nz=dx*dy;
     const len=Math.hypot(nx,ny,nz)||1;
-    vertices.set([nx/len,ny/len,nz/len],k+3);
+    vertices[k+3]=nx/len; vertices[k+4]=ny/len; vertices[k+5]=nz/len;
   }
   const mesh={vertices,indices,bodyCount:indices.length};
   return pores && stage.scored && stage.brown>0 ? openScorePores(mesh) : mesh;

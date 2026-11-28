@@ -36,13 +36,13 @@ export function gpuBudget(gl){
   const isForeground=gl.canvas?.id==="foreground";
   let pending=null,started=0,next=0,last=0,sampling=false,late=false;
   let interval=frameMS,sampledInterval=frameMS,early=false;
-  let probe;
+  let probe,pressureProbe;
   function discard(){
     if(pending){
       if(ext) gl.deleteQuery(pending);
       else gl.deleteSync(pending);
     }
-    clearTimeout(probe);pending=null;late=false;early=false;
+    clearTimeout(probe);clearTimeout(pressureProbe);pending=null;late=false;early=false;
   }
   return {
     begin(now,staticFrame=false){
@@ -98,8 +98,17 @@ export function gpuBudget(gl){
       if(ext) gl.endQuery(ext.TIME_ELAPSED_EXT);
       else{
         pending=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
-        // A 30 Hz display cannot report a quick completion at its next rAF.
-        // Only probe between refreshes when testing a return to native size.
+        // A mobile compositor can delay rAF until the GPU has already drained.
+        // Probe *between* frames as well; a slow display with an idle GPU passes.
+        if(pending){
+          gl.flush?.();
+          const threshold=Math.max(frameMS,.75*sampledInterval);
+          pressureProbe=setTimeout(()=>{
+            if(pending && performance.now()-started>=threshold &&
+                gl.clientWaitSync(pending,0,0)===gl.TIMEOUT_EXPIRED) late=true;
+          },Math.ceil(threshold+1));
+        }
+        // On a slow display, an early probe can also justify restoring resolution.
         if(pending && budget.scale<1){
           probe=setTimeout(()=>{
             if(!pending || performance.now()-started>=.60*frameMS) return;

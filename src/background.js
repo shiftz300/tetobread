@@ -2,9 +2,9 @@ import {gpuBudget,nextDeadline} from "./frame-budget.js";
 import {finished} from "./bake.js";
 import {matrix} from "./motion.js";
 import {createFlock} from "./flock.js";
-import {program,prepareLoafMaterial,uploadMesh} from "./gl.js";
+import {program,prepareLoafMaterial,uploadMesh,touchRenderer,bakeGrainField} from "./gl.js";
 import {buildLoaf,loaf} from "./model.js";
-import {fragment,fullscreen,noiseTile} from "./shaders.js";
+import {fragment,fullscreen} from "./shaders.js";
 
 const crowdVertex=`#version 300 es
 precision highp float;
@@ -38,6 +38,7 @@ void main(){
 // Pick tessellation by projected length. At large sizes the last tier uses
 // the foreground mesh resolution and its open pore walls.
 const lods=[
+  {pixels:32,rings:12,sides:10,pores:false},
   {pixels:72,rings:22,sides:16,pores:false},
   {pixels:146,rings:34,sides:20,pores:false},
   {pixels:280,rings:56,sides:28,pores:false},
@@ -47,22 +48,6 @@ const lods=[
   {pixels:1550,rings:356,sides:128,pores:true},
   {pixels:Infinity}
 ];
-
-function bakeGrainField(gl){
-  const shader=program(gl,fullscreen,noiseTile);
-  const target=gl.createFramebuffer(), field=gl.createTexture();
-  gl.activeTexture(gl.TEXTURE4);
-  gl.bindTexture(gl.TEXTURE_2D,field);
-  gl.texStorage2D(gl.TEXTURE_2D,10,gl.RG8,512,512);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,target);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,field,0);
-  gl.viewport(0,0,512,512);
-  gl.useProgram(shader.p);
-  gl.drawArrays(gl.TRIANGLES,0,3);
-  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  gl.deleteFramebuffer(target); gl.deleteProgram(shader.p);
-}
 
 // These bounds cover all three object-space charts including the per-loaf
 // grain offset. Nearby loaves and the torn scores retain the analytic material.
@@ -102,11 +87,12 @@ function bakeIntactCrust(gl,bodySource){
 }
 
 async function crowdRenderer(gl){
-  bakeGrainField(gl);
+  const touch=touchRenderer();
+  if(!touch) bakeGrainField(gl);
   const bodySource=fragment.replace('#version 300 es','#version 300 es\n#define BACKGROUND_LOAVES');
-  const shader=program(gl,crowdVertex,bodySource);
+  const shader=program(gl,crowdVertex,touch ? bodySource.replace("#define BACKGROUND_LOAVES","#define BACKGROUND_LOAVES\n#define SMALL_LOAVES") : bodySource);
   await prepareLoafMaterial(gl,shader);
-  const atlasReady=bakeIntactCrust(gl,bodySource);
+  const atlasReady=!touch && bakeIntactCrust(gl,bodySource);
   gl.useProgram(shader.p);
   gl.uniform1i(shader.u.crustAtlas,atlasReady?5:4);gl.uniform1i(shader.u.detailAtlas,atlasReady?6:4);
   gl.uniform1i(shader.u.grainField,4);
@@ -144,12 +130,13 @@ async function crowdRenderer(gl){
     gl.viewport(0,0,width,height); gl.uniform2f(shader.u.viewport,w,h);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     for(const batch of batches) batch.used=0;
+    const geometryScale=touch ? Math.min(scale,1.35) : scale;
     const depthExtent=step(dt,w,h,(rot,x,y,z,length,recipe,light)=>{
       if(Math.abs(x)>w/2+length*.56 || Math.abs(y)>h/2+length*.56) return;
       // The cylinder's projected length shortens as its long axis turns
       // towards the camera. Keep enough samples across its cross-section.
       const rotation=matrix(rot);
-      const pixels=length*scale*Math.sqrt(Math.max(.20,1.-rotation[5]*rotation[5]));
+      const pixels=length*geometryScale*Math.sqrt(Math.max(.20,1.-rotation[5]*rotation[5]));
       const level=lods.findIndex(lod=>pixels<lod.pixels);
       const batch=batches[level],i=batch.used;
       if(i===batch.data.length){
@@ -169,9 +156,10 @@ async function crowdRenderer(gl){
       const mesh=meshAt(level);
       gl.bindVertexArray(mesh.vao); gl.bindBuffer(gl.ARRAY_BUFFER,mesh.instances);
       gl.bufferData(gl.ARRAY_BUFFER,batch.data,gl.STREAM_DRAW,0,batch.used);
-      gl.uniform1i(shader.u.useAtlas,+(atlasReady && level<5));
+      gl.uniform1i(shader.u.useAtlas,+(atlasReady && lods[level].pixels<=700));
       gl.drawElementsInstanced(gl.TRIANGLES,mesh.count,mesh.indexType,0,batch.used/floats);
     }
+    gl.invalidateFramebuffer(gl.FRAMEBUFFER,[gl.DEPTH]);
     budget.end();
   };
 }

@@ -48,6 +48,14 @@ export function solveBake({gasGrowth=.011, retainedVapour=1, temperatureRise=64,
   let rest=1;
   const snapshots=[];
   const save=(radiusScale,temp,brown,scored)=>{
+    if(brown>0){
+      for(const row of rows) for(const s of row){
+        const flap=s.depth/Math.tan(s.bevel);
+        const angle=.59*(1-Math.exp(-s.width/(flap+1)));
+        s.lift=flap*Math.sin(angle);
+        s.left=.45*s.width+flap*(1-Math.cos(angle));
+      }
+    }
     snapshots.push({radius:baseRadius*radiusScale,temp,brown,scored,
       rows:rows.map(row=>row.map(s=>({...s})))});
   };
@@ -61,6 +69,7 @@ export function solveBake({gasGrowth=.011, retainedVapour=1, temperatureRise=64,
   const vapour=T=>retainedVapour*.61094*Math.exp(17.625*T/(T+243.04));
   let radiusScale=proof;
   const dt=.025, next=new Float64Array(samples*3);
+  const perimeters=Float64Array.from(rows,(_,i)=>2*Math.PI*baseRadius*outline(i-halfLength)*.91);
   for(let step=1;step<=320;step++) {
     const t=step*dt, temp=29+temperatureRise*(1-Math.exp(-t/4.8));
     const mobility=1-smooth(55,70,temp);
@@ -69,8 +78,7 @@ export function solveBake({gasGrowth=.011, retainedVapour=1, temperatureRise=64,
     radiusScale+=mobility*(free-radiusScale)*dt/.26;
     for(let i=0;i<samples;i++){
       const row=rows[i];
-      const perimeter=2*Math.PI*baseRadius*outline(i-halfLength)*.91;
-      const demand=perimeter*(radiusScale-rest);
+      const demand=perimeters[i]*(radiusScale-rest);
       const totalGap=row[0].width+row[1].width+row[2].width;
       const pull=demand-totalGap;
       for(let k=0;k<3;k++){
@@ -88,10 +96,6 @@ export function solveBake({gasGrowth=.011, retainedVapour=1, temperatureRise=64,
     for(let i=0;i<samples;i++) for(let k=0;k<3;k++){
       const s=rows[i][k];
       s.width=next[i*3+k];
-      const flap=s.depth/Math.tan(s.bevel);
-      const angle=.59*(1-Math.exp(-s.width/(flap+1)));
-      s.lift=flap*Math.sin(angle);
-      s.left=.45*s.width+flap*(1-Math.cos(angle));
     }
     if(step===72) save(radiusScale,temp,.18,true);
   }

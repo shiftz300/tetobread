@@ -18,7 +18,7 @@ const reduced=matchMedia("(prefers-reduced-motion: reduce)");
 const pointers=new Map();
 let draw, frame=0, last=0, lastTap=null, wobble=0, pauseUntil=0;
 
-let deadline=0;
+let deadline=0,wasInteracting=false;
 let dirty=true, lost=false, cropMode="", cachedDpr=0;
 
 function frameHeight(){return Math.max(496,162*surface.clientHeight/Math.max(1,surface.clientWidth));}
@@ -51,7 +51,9 @@ function paint(now) {
     rotateAroundPivot(spin(angularVelocity.map(v=>v/speed),speed*dt));
     angularVelocity=angularVelocity.map(v=>v*Math.exp(-2.25*dt));
   }
-  if(dirty || idle || coasting || wobble>0){
+  if(dirty || idle || coasting || wobble>0 || wasInteracting){
+    const interacting=pointers.size>0 || coasting;
+    wasInteracting=interacting;
     const frameMM=frameHeight(), height=frameMM*2**-view.zoom;
     const translateOnly=idle && !coasting && !wobble;
     const pixels=surface.clientHeight/height;
@@ -74,7 +76,7 @@ function paint(now) {
         canvas.style.width=width+"px"; canvas.style.height=h+"px";
         canvas.style.left=(surface.clientWidth-width)/2+"px";
         canvas.style.top=(surface.clientHeight-h)/2+"px";
-        draw(view,{...state,rotation,dx:cx,dy:cy},frameMM*h/surface.clientHeight,translateOnly);
+        draw(view,{...state,rotation,dx:cx,dy:cy},frameMM*h/surface.clientHeight,translateOnly,interacting);
         cachedDpr=window.devicePixelRatio;
       }
       canvas.style.transform=`translate3d(${(state.dx-cx)*pixels}px,${(cy-state.dy)*pixels}px,0)`;
@@ -84,7 +86,7 @@ function paint(now) {
         for(const property of ["width","height","left","top","transform"]) canvas.style.removeProperty(property);
         cropMode="";
       }
-      draw(view,{...state,rotation},frameMM);
+      draw(view,{...state,rotation},frameMM,false,interacting);
     }
     dirty=false; wobble=Math.max(0,wobble-dt*1.55);
   }
@@ -214,7 +216,7 @@ window.addEventListener("keydown",e=>{
   e.preventDefault(); invalidate();
 });
 async function start(){
-  try {draw=await createRenderer(canvas); lost=false; status.textContent=""; invalidate();}
+  try {draw=await createRenderer(canvas,invalidate); lost=false; status.textContent=""; invalidate();}
   catch(error){status.textContent=error.message; console.error(error);}
 }
 canvas.addEventListener("webglcontextlost",e=>{

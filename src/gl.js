@@ -1,5 +1,9 @@
 import { halfLength } from "./bake.js";
 
+import {fullscreen,noiseTile} from "./shaders.js";
+
+export const touchRenderer=()=>matchMedia("(pointer: coarse)").matches;
+
 export function program(gl, vs, fs) {
   const p=gl.createProgram();
   for(const [type,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]) {
@@ -37,18 +41,38 @@ async function loadTexture(gl,path,unit,wrap=gl.MIRRORED_REPEAT){
   }
 }
 
+export function bakeGrainField(gl){
+  const shader=program(gl,fullscreen,noiseTile);
+  const target=gl.createFramebuffer(), field=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE4);
+  gl.bindTexture(gl.TEXTURE_2D,field);
+  gl.texStorage2D(gl.TEXTURE_2D,10,gl.RG8,512,512);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,target);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,field,0);
+  gl.viewport(0,0,512,512);
+  gl.useProgram(shader.p);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.deleteFramebuffer(target); gl.deleteProgram(shader.p);
+}
+
 export async function prepareLoafMaterial(gl,body) {
   await Promise.all([
     loadTexture(gl,"/assets/crust-color.jpg",1),
     loadTexture(gl,"/assets/crust-normal.jpg",2),
     loadTexture(gl,"/assets/teto-face.png",3,gl.CLAMP_TO_EDGE)
   ]);
+  bindLoafMaterial(gl,body);
+  gl.activeTexture(gl.TEXTURE0);
+}
+
+export function bindLoafMaterial(gl,body){
   gl.useProgram(body.p);
   gl.uniform1f(body.u.halfLength,halfLength);
   gl.uniform1i(body.u.crustPhoto,1);
   gl.uniform1i(body.u.crustNormal,2);
   gl.uniform1i(body.u.facePhoto,3);
-  gl.activeTexture(gl.TEXTURE0);
 }
 
 export function uploadMesh(gl,mesh) {
