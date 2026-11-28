@@ -84,8 +84,8 @@ function point(y,a,row) {
 export function rimAt(angle,y=cutY,stage=stages[finished]){
   return point(y,angle,sectionAt(y,stage));
 }
-export function buildLoaf(stageIndex=finished) {
-  const stage=stages[stageIndex], rings=850, sides=240, stride=9, columns=sides+1;
+export function buildLoaf(stageIndex=finished,{rings=850,sides=240,pores=true}={}) {
+  const stage=stages[stageIndex], stride=9, columns=sides+1;
   const vertices=new Float32Array((rings+1)*columns*stride);
   const indices=new Uint32Array(rings*sides*6);
   let index=0;
@@ -117,5 +117,5 @@ export function buildLoaf(stageIndex=finished) {
     vertices.set([nx/len,ny/len,nz/len],k+3);
   }
   const mesh={vertices,indices,bodyCount:indices.length};
-  return stage.scored && stage.brown>0 ? openScorePores(mesh) : mesh;
+  return pores && stage.scored && stage.brown>0 ? openScorePores(mesh) : mesh;
 }

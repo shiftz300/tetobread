@@ -33,16 +33,56 @@ float fbm(vec2 p) {
 }
 `;
 
+// Bake the same material noise once for the small, moving background loaves.
+// Crossfade the last four cells on each axis to make the mipmapped field tile.
+export const noiseTile = `#version 300 es
+precision highp float;
+precision highp int;
+out vec4 color;
+`+noise+`
+vec2 field(vec2 p){return vec2(fbm(p),noise(p));}
+void main(){
+  vec2 p=gl_FragCoord.xy/16., w=smoothstep(vec2(28.),vec2(32.),p);
+  vec2 a=mix(field(p),field(p-vec2(32,0)),w.x);
+  vec2 b=mix(field(p-vec2(0,32)),field(p-vec2(32)),w.x);
+  color=vec4(mix(a,b,w.y),0.,1.);
+}`;
+
 export const fragment = `#version 300 es
 precision highp float;
 precision highp int;
+#ifdef BAKE_CRUST
+const vec3 n=vec3(.8,0.,.6), detail=vec3(0.), batchFinish=vec3(0.);
+layout(location=1) out vec4 materialDetail;
+#else
 in vec3 p,n,detail;
+#ifdef BACKGROUND_LOAVES
+flat in mat3 rotation;
+flat in vec3 batchFinish; // texture offset, toast, brightness
+#else
 uniform mat3 rotation;
-uniform float cutY, crustMM, browned, halfLength;
-uniform sampler2D crustPhoto, crustNormal;
-uniform int sliced, cap;
-out vec4 color;
+#endif
+#endif
+uniform float cutY, crustMM, halfLength;
+uniform sampler2D crustPhoto, crustNormal, facePhoto;
+#ifdef BACKGROUND_LOAVES
+const float browned=.99;
+const int sliced=0,cap=0,showFace=1;
+#else
+uniform float browned;
+uniform int sliced, cap, showFace;
+#endif
+layout(location=0) out vec4 color;
+#ifdef BACKGROUND_LOAVES
+uniform sampler2D crustAtlas,detailAtlas;
+uniform bool useAtlas;
+const vec2 atlasOrigin=vec2(-136.,-192.), atlasSpan=vec2(320.,416.);
+uniform sampler2D grainField;
+float fbm(vec2 p){return texture(grainField,p/32.).r;}
+float noise(vec2 p){return texture(grainField,p/32.).g;}
+#else
 ` + noise + `
+#endif
 struct Surface {
   vec3 albedo;
   float relief;
@@ -50,8 +90,24 @@ struct Surface {
   float powder;
 };
 Surface sampleSurface(vec2 uv, float tear, float ear){
+  #ifdef BACKGROUND_LOAVES
+  uv+=vec2(batchFinish.x,batchFinish.x*.57);
+  #ifndef BAKE_CRUST
+  if(useAtlas && tear==0. && ear==0. && detail.y>=0.){
+    vec2 coord=(uv-atlasOrigin)/atlasSpan;
+    vec4 crust=texture(crustAtlas,coord), micro=texture(detailAtlas,coord);
+    vec3 tint=vec3(1.)+vec3(.07,.15,.21)*batchFinish.y;
+    return Surface(crust.rgb*tint,micro.b/32.,micro.rg*2.-1.,micro.a);
+  }
+  #endif
+  #endif
   float cloud=fbm(uv*vec2(.042,.026));
   float grain=fbm(uv*1.65);
+  if(cap==1 && detail.y>=crustMM+.22){
+    float wallLight=.70+.30*exp(-detail.x*.82);
+    vec3 crumb=mix(vec3(.90,.831,.691),vec3(1.,.945,.82),grain);
+    return Surface(crumb*wallLight,.045*grain,vec2(0.),0.);
+  }
   vec2 warp=vec2(noise(uv*.24),noise(uv*.27+7.));
   vec2 sweep=uv*vec2(.13,.051)+1.85*warp;
   // Different grain directions and sizes break up mirror repetition on long flanks.
@@ -75,19 +131,26 @@ Surface sampleSurface(vec2 uv, float tear, float ear){
   float powder=dust*smoothstep(-.034,.091,dot(flecks,vec3(.25,.58,.17))+.04*(grain-.5));
   crust=mix(crust,vec3(.94,.846,.68),powder*.29);
   crust=mix(crust,vec3(.566,.303,.125),.20*ear);
+  #ifdef BACKGROUND_LOAVES
+  crust*=vec3(1.+.07*batchFinish.y,1.+.15*batchFinish.y,1.+.21*batchFinish.y);
+  #endif
   vec2 slopeA=(texture(crustNormal,tile).rg*2.-1.)*vec2(1.,-1.)*(1.-2.*mod(floor(tile),2.));
   vec2 slopeB=(texture(crustNormal,alternate).rg*2.-1.)*vec2(1.,-1.)*(1.-2.*mod(floor(alternate),2.));
   vec2 slope=mix(slopeA,transpose(grainTurn)*slopeB,blend);
   // On the freshly torn bank, patches of pale, frayed webbing bridge short
   // distances between amber flakes. Change fibre direction locally.
-  vec2 softWarp=vec2(fbm(uv*.13+4.),fbm(uv*.17+37.))-.5;
-  vec2 fabric=mat2(.94,.34,-.34,.94)*uv + 4.6*softWarp;
-  float webPatch=smoothstep(.30,.70,fbm(fabric*.32));
-  float fibre=fbm(fabric*vec2(1.1,2.8)+warp*.54);
-  float web=smoothstep(.41,.67,fibre)*webPatch;
-  float folded=fbm(fabric*vec2(.34,.51));
-  vec3 lip=mix(vec3(.818,.577,.308),vec3(.979,.817,.567),folded);
-  lip=mix(lip,vec3(1.,.924,.740),web*.54);
+  float folded=0., fibre=0., web=0.;
+  vec3 lip=vec3(0.);
+  if(tear>0. || detail.y<0.){
+    vec2 softWarp=vec2(fbm(uv*.13+4.),fbm(uv*.17+37.))-.5;
+    vec2 fabric=mat2(.94,.34,-.34,.94)*uv + 4.6*softWarp;
+    float webPatch=smoothstep(.30,.70,fbm(fabric*.32));
+    fibre=fbm(fabric*vec2(1.1,2.8)+warp*.54);
+    web=smoothstep(.41,.67,fibre)*webPatch;
+    folded=fbm(fabric*vec2(.34,.51));
+    lip=mix(vec3(.818,.577,.308),vec3(.979,.817,.567),folded);
+    lip=mix(lip,vec3(1.,.924,.740),web*.54);
+  }
   vec3 albedo=mix(crust,lip,tear);
   // Retain the irregular dry flecks of the scan on the exposed, re-baked dough.
   float scanGrain=dot(scan,vec3(.299,.587,.114))-.68;
@@ -116,6 +179,14 @@ Surface blendSurface(Surface a, Surface b, float t){
   return Surface(mix(a.albedo,b.albedo,t),mix(a.relief,b.relief,t),
                  mix(a.slope,b.slope,t),mix(a.powder,b.powder,t));
 }
+#ifdef BAKE_CRUST
+void main(){
+  vec2 uv=atlasOrigin+gl_FragCoord.xy/2.5;
+  Surface s=sampleSurface(uv,0.,0.);
+  color=vec4(s.albedo,1.);
+  materialDetail=vec4(.5+.5*s.slope,s.relief*32.,s.powder);
+}
+#else
 void main(){
   if(sliced==1 && cap==0 && p.y>cutY) discard;
   float tear=detail.x, ear=max(detail.y,0.);
@@ -168,13 +239,36 @@ void main(){
   if(cap==0) spec*=mix(.96-.70*powder,.64,tear);
   vec3 lit=albedo*(vec3(.48,.43,.37)+vec3(.59,.58,.55)*direct+.14*fill)
           + vec3(.027,.019,.012)*spec + vec3(.054,.033,.014)*edge;
+  // Project the original photo in loaf coordinates, with its top toward +Y.
+  if(showFace==1 && cap==0 && p.z>0.){
+    vec2 face=(p.xy-vec2(.8,17.))/vec2(30.,-29.55);
+    float radius=length(face);
+    if(radius<1.){
+      vec3 photo=texture(facePhoto,face*.5+.5).rgb;
+      lit=mix(photo,lit,smoothstep(.70,1.,radius));
+    }
+  }
+  #ifdef BACKGROUND_LOAVES
+  lit*=batchFinish.z;
+  #endif
   color=vec4(clamp(lit,0.,1.),1.);
-}`;
+}
+#endif`;
 
 export const fullscreen = `#version 300 es
 void main(){
   vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);
   gl_Position=vec4(p*2.-1.,0.,1.);
+}`;
+
+// Past this rectangle the warm halo is below one 8-bit framebuffer step.
+export const haloVertex = `#version 300 es
+uniform vec2 center,projection,axis;
+uniform float span,radius;
+void main(){
+  vec2 corner=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;
+  vec2 extent=abs(axis)*span+radius+32.;
+  gl_Position=vec4((corner*extent-center)*projection,0.,1.);
 }`;
 
 export const halo = `#version 300 es
@@ -187,8 +281,8 @@ void main(){
   vec2 p=(gl_FragCoord.xy/viewport*2.-1.)/projection+center;
   float along=clamp(dot(p,axis),-span,span);
   float d=length(p-axis*along);
-  float glow=exp(-max(d-radius,0.)*.155)*exp(-max(d-radius,0.)*.013);
-  color=vec4(vec3(.10,.048,.013)*glow,1.);
+  float glow=exp(-max(d-radius,0.)*.168);
+  color=vec4(vec3(.10,.048,.013)*glow,.10*glow);
 }`;
 
 // At artistic scales use a local, rebased coordinate frame for every octave.
@@ -203,7 +297,7 @@ out vec4 color;
 `+noise+`
 void main(){
   vec2 delta=gl_FragCoord.xy/viewport-.5;
-  vec3 col=texture(base,clamp(sampleCenter+delta*sampleScale,0.,1.)).rgb;
+  vec4 sampleColor=texture(base,clamp(sampleCenter+delta*sampleScale,0.,1.));
   float relief=0.;
   for(int i=0;i<5;i++){
     vec4 b=bands[i];
@@ -214,5 +308,5 @@ void main(){
                 mix(hash(mod(i0+vec2(0,1),1024.)),hash(mod(i0+1.,1024.)),f.x),f.y);
     relief+=(v-.5)*b.w;
   }
-  color=vec4(clamp(col*(1.+strength*relief),0.,1.),1.);
+  color=vec4(clamp(sampleColor.rgb*(1.+strength*relief),0.,sampleColor.a),sampleColor.a);
 }`;

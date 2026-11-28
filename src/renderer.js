@@ -1,67 +1,20 @@
+import { gpuBudget } from "./frame-budget.js";
 import { buildLoaf, cutY, loaf } from "./model.js";
 import {matrix} from "./motion.js";
 import { buildCrumb } from "./crumb.js";
-import { finished, halfLength, stages } from "./bake.js";
-import { vertex, fragment, fullscreen, halo, microscope } from "./shaders.js";
-
-function program(gl, vs, fs) {
-  const p=gl.createProgram();
-  for(const [type,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]) {
-    const shader=gl.createShader(type);
-    gl.shaderSource(shader,source); gl.compileShader(shader);
-    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader));
-    gl.attachShader(p,shader); gl.deleteShader(shader);
-  }
-  gl.linkProgram(p);
-  if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p));
-  const uniforms={};
-  for(let i=0;i<gl.getProgramParameter(p,gl.ACTIVE_UNIFORMS);i++){
-    const {name}=gl.getActiveUniform(p,i);
-    uniforms[name.split("[")[0]]=gl.getUniformLocation(p,name);
-  }
-  return {p,u:uniforms};
-}
-
-async function loadCrustTile(gl,path,unit){
-  const img=new Image();
-  img.src=path;
-  await img.decode();
-  const texture=gl.createTexture();
-  gl.activeTexture(gl.TEXTURE0+unit);
-  gl.bindTexture(gl.TEXTURE_2D,texture);
-  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,img);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.MIRRORED_REPEAT);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.MIRRORED_REPEAT);
-  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-  gl.generateMipmap(gl.TEXTURE_2D);
-  const filtering=gl.getExtension("EXT_texture_filter_anisotropic");
-  if(filtering){
-    const limit=gl.getParameter(filtering.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
-    gl.texParameterf(gl.TEXTURE_2D,filtering.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(4,limit));
-  }
-}
+import { finished, stages } from "./bake.js";
+import { program, prepareLoafMaterial, uploadMesh } from "./gl.js";
+import { vertex, fragment, fullscreen, haloVertex, halo, microscope } from "./shaders.js";
 
 export async function createRenderer(canvas) {
-  const gl=canvas.getContext("webgl2",{alpha:false,antialias:true,powerPreference:"low-power"});
+  const gl=canvas.getContext("webgl2",{alpha:true,antialias:true,powerPreference:"low-power"});
   if(!gl) throw Error("这个浏览器无法启用 WebGL 2。请检查浏览器图形加速设置。");
-  const body=program(gl,vertex,fragment), glow=program(gl,fullscreen,halo), micro=program(gl,fullscreen,microscope);
-  await Promise.all([loadCrustTile(gl,"/assets/crust-color.jpg",1),loadCrustTile(gl,"/assets/crust-normal.jpg",2)]);
-  gl.useProgram(body.p);
-  gl.uniform1f(body.u.halfLength,halfLength);
-  gl.uniform1i(body.u.crustPhoto,1);
-  gl.uniform1i(body.u.crustNormal,2);
-  gl.activeTexture(gl.TEXTURE0);
-  function upload(mesh) {
-    const vao=gl.createVertexArray(); gl.bindVertexArray(vao);
-    const vertices=gl.createBuffer(), elements=gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER,vertices);
-    gl.bufferData(gl.ARRAY_BUFFER,mesh.vertices,gl.STATIC_DRAW);
-    for(let i=0;i<3;i++){gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);}
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,elements);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,mesh.indices,gl.STATIC_DRAW);
-    return {vao,vertices,elements,count:mesh.indices.length,mesh};
-  }
-  let stageIndex=finished, skin=upload(buildLoaf()), crumb;
+  const body=program(gl,vertex,fragment), glow=program(gl,haloVertex,halo), micro=program(gl,fullscreen,microscope);
+  await prepareLoafMaterial(gl,body);
+  const budget=gpuBudget(gl);
+  const maxDimension=Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE),gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+  let stageIndex,skin,crumb;
+  const skins=[];
   const target=gl.createFramebuffer(), tex=gl.createTexture(), depth=gl.createRenderbuffer();
   gl.bindTexture(gl.TEXTURE_2D,tex);
   for(const param of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D,param,gl.LINEAR);
@@ -79,14 +32,22 @@ export async function createRenderer(canvas) {
     gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,depth);
     if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE) throw Error("无法创建放大视图。");
   }
-  function render(view,state,frameHeight) {
-    if(state.stage!==stageIndex){
-      gl.deleteVertexArray(skin.vao); gl.deleteBuffer(skin.vertices); gl.deleteBuffer(skin.elements);
-      stageIndex=state.stage; skin=upload(buildLoaf(stageIndex));
-    }
-    if(state.sliced && !crumb) crumb=upload(buildCrumb());
-    const dpr=Math.min(window.devicePixelRatio || 1,1.75);
+  function render(view,state,frameHeight,staticFrame=false) {
+    const dpr=Math.min((window.devicePixelRatio||1)*budget.begin(performance.now(),staticFrame),maxDimension/Math.max(1,canvas.clientWidth,canvas.clientHeight));
     const w=Math.max(1,Math.round(canvas.clientWidth*dpr)), h=Math.max(1,Math.round(canvas.clientHeight*dpr));
+    if(state.stage!==stageIndex){
+      for(const mesh of skins){
+        if(!mesh) continue;
+        gl.deleteVertexArray(mesh.vao); gl.deleteBuffer(mesh.vertices); gl.deleteBuffer(mesh.elements);
+      }
+      skins.length=0; stageIndex=state.stage;
+    }
+    // Use the full pore mesh when its extra samples resolve on screen.
+    const lengthPixels=h*loaf.length*2**Math.min(view.zoom,5)/frameHeight;
+    const level=state.sliced || lengthPixels>1200 ? 1 : 0;
+    if(!skins[level]) skins[level]=uploadMesh(gl,buildLoaf(stageIndex,level ? {} : {rings:400,sides:132}));
+    skin=skins[level];
+    if(state.sliced && !crumb) crumb=uploadMesh(gl,buildCrumb());
     if(canvas.width!==w || canvas.height!==h){ canvas.width=w; canvas.height=h; }
     const R=matrix(state.rotation);
     const baseZoom=Math.min(view.zoom,5), height=frameHeight*2**-baseZoom;
@@ -97,7 +58,7 @@ export async function createRenderer(canvas) {
     if(deep) allocate(w,h);
     else gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0,0,w,h);
-    gl.clearColor(0,0,0,1);
+    gl.clearColor(0,0,0,0);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.disable(gl.DEPTH_TEST);
     gl.bindVertexArray(null);
@@ -110,21 +71,24 @@ export async function createRenderer(canvas) {
       gl.uniform2f(glow.u.axis,R[3]/length,R[4]/length);
       gl.uniform1f(glow.u.span,(state.sliced?0:131)*length);
       gl.uniform1f(glow.u.radius,21);
-      gl.drawArrays(gl.TRIANGLES,0,3);
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,4);
     }
+    if(!state.sliced) gl.enable(gl.CULL_FACE);
     gl.enable(gl.DEPTH_TEST); gl.useProgram(body.p); gl.bindVertexArray(skin.vao);
     gl.uniformMatrix3fv(body.u.rotation,false,R);
     gl.uniform2fv(body.u.projection,projection); gl.uniform2fv(body.u.center,center);
     gl.uniform1f(body.u.cutY,cutY); gl.uniform1f(body.u.crustMM,loaf.crust);
     gl.uniform1f(body.u.browned,stages[stageIndex].brown); gl.uniform1i(body.u.sliced,+state.sliced);
+    gl.uniform1i(body.u.showFace,+(stageIndex===finished));
     gl.uniform1i(body.u.cap,0);
-    gl.drawElements(gl.TRIANGLES,skin.count,gl.UNSIGNED_INT,0);
+    gl.drawElements(gl.TRIANGLES,skin.count,skin.indexType,0);
+    gl.disable(gl.CULL_FACE);
     if(state.sliced){
       gl.uniform1i(body.u.cap,1);
       gl.bindVertexArray(crumb.vao);
-      gl.drawElements(gl.TRIANGLES,crumb.count,gl.UNSIGNED_INT,0);
+      gl.drawElements(gl.TRIANGLES,crumb.count,crumb.indexType,0);
     }
-    if(!deep) return;
+    if(!deep){budget.end();return;}
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(null); gl.useProgram(micro.p);
     gl.bindTexture(gl.TEXTURE_2D,tex); gl.uniform1i(micro.u.base,0);
@@ -141,6 +105,7 @@ export async function createRenderer(canvas) {
     }
     gl.uniform4fv(micro.u.bands,bands);
     gl.drawArrays(gl.TRIANGLES,0,3);
+    budget.end();
   }
   // Exact orthographic pick only at grab time. Include the actual cavity walls
   // so orbiting a close-up holds even a point on the floor of a pore.

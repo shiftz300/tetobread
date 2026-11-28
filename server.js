@@ -6,6 +6,7 @@ const server = Bun.serve({
     "/": () => new Response(html),
     "/assets/crust-color.jpg": () => new Response(Bun.file(new URL("./assets/crust-color.jpg", import.meta.url))),
     "/assets/crust-normal.jpg": () => new Response(Bun.file(new URL("./assets/crust-normal.jpg", import.meta.url))),
+    "/assets/teto-face.png": () => new Response(Bun.file(new URL("./assets/teto-face.png", import.meta.url))),
     "/src/:module": async request => {
       const name = request.params.module;
       if (!/^[a-z][a-z-]*\.js$/.test(name)) return new Response(null, {status: 404});

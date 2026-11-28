@@ -9,13 +9,19 @@
   <style>
     * { box-sizing: border-box }
     html, body { margin: 0; height: 100%; background: black; overflow: hidden; color: #efdcc2; font: 16px/1.6 system-ui, sans-serif }
-    canvas { display: block; width: 100%; height: 100%; touch-action: none; outline: none }
-    #status { position: absolute; inset: 40% 12% auto; text-align: center; pointer-events: none }
+    #background { position: absolute; inset: 0; pointer-events: none }
+    #scene { position: absolute; inset: 0; z-index: 1; overflow: hidden; touch-action: none; outline: none }
+    #foreground { pointer-events: none }
+    canvas { position: relative; display: block; width: 100%; height: 100%; touch-action: none; outline: none }
+    #status { z-index: 2; position: absolute; inset: 40% 12% auto; text-align: center; pointer-events: none }
     .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   </style>
 </head>
 <body>
-  <canvas tabindex="0" aria-label="可交互的三维法棍" aria-describedby="help"></canvas>
+  <div id="scene" role="group" tabindex="0" aria-label="带有 Teto 笑脸的三维法棍" aria-describedby="help">
+    <canvas id="foreground" aria-hidden="true"></canvas>
+  </div>
+  <canvas id="background" aria-hidden="true"></canvas>
   <p id="help" class="sr">左键或中键拖动环绕面包，按住 Shift 拖动平移。滚轮或双指缩放，点击轻晃，双击查看横切面。方向键旋转，加减号缩放，C 切换横切面，B 逐步观察醒发和烘烤，Home 复位。</p>
   <p id="status" role="status"></p>
   <script type="module" src="./src/main.js"></script>
